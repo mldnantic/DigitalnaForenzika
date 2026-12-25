@@ -1,12 +1,40 @@
 import subprocess
 
 
-def run_adb_command(command):
-    result = subprocess.run(
-        command,
-        capture_output=True,
-        text=True
-    )
+class ADBError(Exception):
+    """Exception raised when an ADB command fails."""
+    pass
+
+def run_adb_command(command, timeout=30):
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout
+        )
+
+    except FileNotFoundError:
+        raise ADBError(
+            "ADB was not found. Check your PATH configuration."
+        )
+
+    except subprocess.TimeoutExpired:
+        raise ADBError(
+            "ADB command timed out."
+        )
+
+    except OSError as error:
+        raise ADBError(str(error))
+
+    if result.returncode != 0:
+        raise ADBError(
+            result.stderr.strip()
+            or result.stdout.strip()
+            or "Unknown ADB error."
+        )
 
     return result.stdout.strip()
 
@@ -16,47 +44,103 @@ def get_devices():
         ["adb", "devices"]
     )
 
+def get_connected_devices():
+    output = get_devices()
+    devices = []
+
+    for line in output.splitlines()[1:]:
+        parts = line.split()
+
+        if len(parts) >= 2 and parts[1] == "device":
+            devices.append(parts[0])
+
+    return devices
+
+def get_selected_device():
+    devices = get_connected_devices()
+
+    if not devices:
+        raise ADBError(
+            "No connected and authorized Android device."
+        )
+
+    if len(devices) > 1:
+        raise ADBError(
+            "Multiple devices detected. "
+            "Connect only one device."
+        )
+
+    return devices[0]
+
 def is_device_connected():
+    return len(get_connected_devices()) > 0
 
-    devices_output = get_devices()
+def run_device_command(arguments, timeout=30):
+    serial = get_selected_device()
 
-    lines = devices_output.splitlines()
-
-    for line in lines[1:]:
-        if "\tdevice" in line:
-            return True
-
-    return False
+    return run_adb_command(
+        ["adb", "-s", serial] + arguments,
+        timeout=timeout
+    )
 
 def get_manufacturer():
-    return run_adb_command(
-        ["adb", "shell", "getprop",
-         "ro.product.manufacturer"]
-    )
-
-
-def get_model():
-    return run_adb_command(
-        ["adb", "shell", "getprop",
-         "ro.product.model"]
-    )
-
-
-def get_android_version():
-    return run_adb_command(
-        ["adb", "shell", "getprop",
-         "ro.build.version.release"]
-    )
+    return run_device_command([
+        "shell", "getprop", "ro.product.manufacturer"
+    ])
 
 def get_brand():
-    return run_adb_command(
-        ["adb", "shell", "getprop",
-         "ro.product.brand"]
-    )
+    return run_device_command([
+        "shell", "getprop", "ro.product.brand"
+    ])
 
+def get_model():
+    return run_device_command([
+        "shell", "getprop", "ro.product.model"
+    ])
 
 def get_serial_number():
-    return run_adb_command(
-        ["adb", "shell", "getprop",
-         "ro.serialno"]
+    return get_selected_device()
+
+def get_android_version():
+    return run_device_command([
+        "shell", "getprop", "ro.build.version.release"
+    ])
+
+def get_installed_apps(category="all"):
+    """
+    Returns installed Android package names.
+
+    category:
+        all    - all packages
+        user   - third-party packages
+        system - system packages
+    """
+
+    arguments = ["shell", "pm", "list", "packages"]
+
+    if category == "user":
+        arguments.append("-3")
+
+    elif category == "system":
+        arguments.append("-s")
+
+    elif category != "all":
+        raise ValueError("Invalid application category.")
+
+    output = run_device_command(
+        arguments,
+        timeout=60
     )
+
+    packages = []
+
+    for line in output.splitlines():
+        line = line.strip()
+
+        if line.startswith("package:"):
+            package = line.removeprefix("package:").strip()
+
+            if package:
+                packages.append(package)
+
+    return sorted(set(packages))
