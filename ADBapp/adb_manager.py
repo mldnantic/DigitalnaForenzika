@@ -40,6 +40,44 @@ def run_adb_command(command, timeout=30):
     return result.stdout.strip()
 
 
+def run_adb_binary_command(command, timeout=60):
+    """
+    Executes an ADB command and returns raw bytes.
+    """
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            timeout=timeout
+        )
+
+    except FileNotFoundError:
+        raise ADBError(
+            "ADB was not found. Check your PATH configuration."
+        )
+
+    except subprocess.TimeoutExpired:
+        raise ADBError(
+            "ADB command timed out."
+        )
+
+    except OSError as error:
+        raise ADBError(str(error))
+
+    if result.returncode != 0:
+        error_message = result.stderr.decode(
+            "utf-8",
+            errors="replace"
+        ).strip()
+
+        raise ADBError(
+            error_message or "ADB command failed."
+        )
+
+    return result.stdout
+
+
 def get_devices():
     return run_adb_command(["adb", "devices"])
 
@@ -148,10 +186,10 @@ def get_installed_apps(category="all"):
 
 def capture_screenshot():
     """
-    Capture a PNG screenshot directly from the Android device.
+    Captures a screenshot from the Android device.
 
     Returns:
-        tuple: (device_serial, screenshot_bytes)
+        (device_serial, screenshot_bytes)
     """
 
     serial = get_selected_device()
@@ -165,39 +203,11 @@ def capture_screenshot():
         "-p"
     ]
 
-    try:
-        result = subprocess.run(
-            command,
-            capture_output=True,
-            timeout=60
-        )
+    screenshot_data = run_adb_binary_command(
+        command,
+        timeout=60
+    )
 
-    except FileNotFoundError:
-        raise ADBError(
-            "ADB was not found. Check your PATH configuration."
-        )
-
-    except subprocess.TimeoutExpired:
-        raise ADBError(
-            "Screenshot capture timed out."
-        )
-
-    except OSError as error:
-        raise ADBError(str(error))
-
-    if result.returncode != 0:
-        error_message = result.stderr.decode(
-            "utf-8",
-            errors="replace"
-        ).strip()
-
-        raise ADBError(
-            error_message or "Screenshot capture failed."
-        )
-
-    screenshot_data = result.stdout
-
-    # PNG files must begin with this signature
     png_signature = b"\x89PNG\r\n\x1a\n"
 
     if not screenshot_data.startswith(png_signature):
@@ -206,3 +216,34 @@ def capture_screenshot():
         )
 
     return serial, screenshot_data
+
+
+def export_logs():
+    """
+    Collects available Android logcat logs.
+
+    Returns:
+        (device_serial, log_bytes)
+    """
+
+    serial = get_selected_device()
+
+    command = [
+        "adb",
+        "-s",
+        serial,
+        "logcat",
+        "-d"
+    ]
+
+    log_data = run_adb_binary_command(
+        command,
+        timeout=120
+    )
+
+    if not log_data:
+        raise ADBError(
+            "No log data received from device."
+        )
+
+    return serial, log_data

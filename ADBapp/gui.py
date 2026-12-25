@@ -26,7 +26,8 @@ from adb_manager import (
     get_serial_number,
     get_android_version,
     get_installed_apps,
-    capture_screenshot
+    capture_screenshot,
+    export_logs
 )
 
 
@@ -100,7 +101,6 @@ class MainWindow(QWidget):
         self.export_apps_button.setEnabled(False)
 
         # Features planned for future versions
-        self.logs_button.setEnabled(False)
         self.report_button.setEnabled(False)
 
         # Output area
@@ -230,6 +230,10 @@ class MainWindow(QWidget):
 
         self.screenshot_button.clicked.connect(
             self.take_screenshot
+        )
+
+        self.logs_button.clicked.connect(
+            self.export_device_logs
         )
 
     def clear_device_info(self):
@@ -428,70 +432,84 @@ class MainWindow(QWidget):
             f"Application list saved to:\n{file_path}"
         )
 
+    def save_evidence(self, prefix, extension, data, serial):
+        """
+        Saves evidence and calculates its SHA-256 hash.
+
+        Returns:
+            (file_path, hash_path, hash_value, timestamp)
+        """
+
+        self.evidence_dir.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        timestamp = datetime.now().astimezone()
+
+        filename_timestamp = timestamp.strftime(
+            "%Y%m%d_%H%M%S_%f"
+        )
+
+        evidence_path = (
+            self.evidence_dir
+            / f"{prefix}_{filename_timestamp}.{extension}"
+        )
+
+        hash_path = evidence_path.with_suffix(
+            ".sha256"
+        )
+
+        # Save original bytes
+        with open(evidence_path, "xb") as file:
+            file.write(data)
+
+        # Calculate hash from saved file
+        sha256 = hashlib.sha256()
+
+        with open(evidence_path, "rb") as file:
+            for chunk in iter(
+                lambda: file.read(1024 * 1024),
+                b""
+            ):
+                sha256.update(chunk)
+
+        hash_value = sha256.hexdigest()
+
+        hash_content = (
+            f"SHA-256: {hash_value}\n"
+            f"File: {evidence_path.name}\n"
+            f"Device Serial: {serial}\n"
+            f"Collection Time: {timestamp.isoformat()}\n"
+        )
+
+        with open(
+            hash_path,
+            "x",
+            encoding="utf-8"
+        ) as file:
+            file.write(hash_content)
+
+        return evidence_path, hash_path, hash_value, timestamp
+
     def take_screenshot(self):
         try:
-            # Capture screenshot from Android
             serial, screenshot_data = capture_screenshot()
 
-            # Create evidence directory if necessary
-            self.evidence_dir.mkdir(
-                parents=True,
-                exist_ok=True
+            evidence_path, hash_path, hash_value, timestamp = (
+                self.save_evidence(
+                    "screenshot",
+                    "png",
+                    screenshot_data,
+                    serial
+                )
             )
 
-            # Generate timestamp
-            timestamp = datetime.now().astimezone()
-
-            filename_timestamp = timestamp.strftime(
-                "%Y%m%d_%H%M%S_%f"
-            )
-
-            screenshot_path = (
-                self.evidence_dir
-                / f"screenshot_{filename_timestamp}.png"
-            )
-
-            hash_path = screenshot_path.with_suffix(
-                ".sha256"
-            )
-
-            # Save original PNG bytes
-            with open(screenshot_path, "xb") as file:
-                file.write(screenshot_data)
-
-            # Calculate SHA-256 from saved file
-            sha256 = hashlib.sha256()
-
-            with open(screenshot_path, "rb") as file:
-                for chunk in iter(
-                    lambda: file.read(1024 * 1024),
-                    b""
-                ):
-                    sha256.update(chunk)
-
-            hash_value = sha256.hexdigest()
-
-            # Save hash information
-            hash_content = (
-                f"SHA-256: {hash_value}\n"
-                f"File: {screenshot_path.name}\n"
-                f"Device Serial: {serial}\n"
-                f"Collection Time: {timestamp.isoformat()}\n"
-            )
-
-            with open(
-                hash_path,
-                "x",
-                encoding="utf-8"
-            ) as file:
-                file.write(hash_content)
-
-            # Display results
             self.output.append(
                 "\n[OK] Screenshot captured successfully."
                 f"\nDevice: {serial}"
                 f"\nTime: {timestamp.isoformat()}"
-                f"\nScreenshot: {screenshot_path}"
+                f"\nScreenshot: {evidence_path}"
                 f"\nSHA-256: {hash_value}"
                 f"\nHash file: {hash_path}"
             )
@@ -500,7 +518,40 @@ class MainWindow(QWidget):
                 self,
                 "Screenshot Captured",
                 "Screenshot saved successfully.\n\n"
-                f"Location:\n{screenshot_path}\n\n"
+                f"Location:\n{evidence_path}\n\n"
+                f"SHA-256:\n{hash_value}"
+            )
+
+        except (ADBError, OSError) as error:
+            self.show_error(error)
+
+    def export_device_logs(self):
+        try:
+            serial, log_data = export_logs()
+
+            evidence_path, hash_path, hash_value, timestamp = (
+                self.save_evidence(
+                    "logcat",
+                    "txt",
+                    log_data,
+                    serial
+                )
+            )
+
+            self.output.append(
+                "\n[OK] Android logs exported successfully."
+                f"\nDevice: {serial}"
+                f"\nTime: {timestamp.isoformat()}"
+                f"\nLogs: {evidence_path}"
+                f"\nSHA-256: {hash_value}"
+                f"\nHash file: {hash_path}"
+            )
+
+            QMessageBox.information(
+                self,
+                "Logs Exported",
+                "Android logs saved successfully.\n\n"
+                f"Location:\n{evidence_path}\n\n"
                 f"SHA-256:\n{hash_value}"
             )
 
