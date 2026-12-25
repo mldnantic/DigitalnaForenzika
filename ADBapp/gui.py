@@ -1,3 +1,5 @@
+import hashlib
+
 from datetime import datetime
 from pathlib import Path
 
@@ -23,8 +25,10 @@ from adb_manager import (
     get_model,
     get_serial_number,
     get_android_version,
-    get_installed_apps
+    get_installed_apps,
+    capture_screenshot
 )
+
 
 class MainWindow(QWidget):
 
@@ -33,6 +37,11 @@ class MainWindow(QWidget):
 
         self.setWindowTitle("Android Forensics Tool")
         self.resize(800, 650)
+
+        # Evidence directory
+        self.evidence_dir = (
+            Path(__file__).resolve().parent / "evidence"
+        )
 
         # Currently collected application data
         self.installed_apps = []
@@ -91,7 +100,6 @@ class MainWindow(QWidget):
         self.export_apps_button.setEnabled(False)
 
         # Features planned for future versions
-        self.screenshot_button.setEnabled(False)
         self.logs_button.setEnabled(False)
         self.report_button.setEnabled(False)
 
@@ -220,6 +228,10 @@ class MainWindow(QWidget):
             self.clear_apps_cache
         )
 
+        self.screenshot_button.clicked.connect(
+            self.take_screenshot
+        )
+
     def clear_device_info(self):
         for field in self.device_fields:
             field.clear()
@@ -237,7 +249,7 @@ class MainWindow(QWidget):
 
         QMessageBox.warning(
             self,
-            "ADB Error",
+            "Error",
             str(message)
         )
 
@@ -303,7 +315,6 @@ class MainWindow(QWidget):
 
             packages = get_installed_apps(category)
 
-            # Ensure that the selected device has not changed
             if get_selected_device() != serial:
                 raise ADBError(
                     "Connected device changed during collection."
@@ -416,3 +427,82 @@ class MainWindow(QWidget):
             "Export Successful",
             f"Application list saved to:\n{file_path}"
         )
+
+    def take_screenshot(self):
+        try:
+            # Capture screenshot from Android
+            serial, screenshot_data = capture_screenshot()
+
+            # Create evidence directory if necessary
+            self.evidence_dir.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            # Generate timestamp
+            timestamp = datetime.now().astimezone()
+
+            filename_timestamp = timestamp.strftime(
+                "%Y%m%d_%H%M%S_%f"
+            )
+
+            screenshot_path = (
+                self.evidence_dir
+                / f"screenshot_{filename_timestamp}.png"
+            )
+
+            hash_path = screenshot_path.with_suffix(
+                ".sha256"
+            )
+
+            # Save original PNG bytes
+            with open(screenshot_path, "xb") as file:
+                file.write(screenshot_data)
+
+            # Calculate SHA-256 from saved file
+            sha256 = hashlib.sha256()
+
+            with open(screenshot_path, "rb") as file:
+                for chunk in iter(
+                    lambda: file.read(1024 * 1024),
+                    b""
+                ):
+                    sha256.update(chunk)
+
+            hash_value = sha256.hexdigest()
+
+            # Save hash information
+            hash_content = (
+                f"SHA-256: {hash_value}\n"
+                f"File: {screenshot_path.name}\n"
+                f"Device Serial: {serial}\n"
+                f"Collection Time: {timestamp.isoformat()}\n"
+            )
+
+            with open(
+                hash_path,
+                "x",
+                encoding="utf-8"
+            ) as file:
+                file.write(hash_content)
+
+            # Display results
+            self.output.append(
+                "\n[OK] Screenshot captured successfully."
+                f"\nDevice: {serial}"
+                f"\nTime: {timestamp.isoformat()}"
+                f"\nScreenshot: {screenshot_path}"
+                f"\nSHA-256: {hash_value}"
+                f"\nHash file: {hash_path}"
+            )
+
+            QMessageBox.information(
+                self,
+                "Screenshot Captured",
+                "Screenshot saved successfully.\n\n"
+                f"Location:\n{screenshot_path}\n\n"
+                f"SHA-256:\n{hash_value}"
+            )
+
+        except (ADBError, OSError) as error:
+            self.show_error(error)
