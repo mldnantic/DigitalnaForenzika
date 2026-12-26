@@ -1,3 +1,11 @@
+from database import (
+    initialize_database,
+    save_device,
+    start_session,
+    end_session,
+    save_artifact
+)
+
 import hashlib
 
 from datetime import datetime
@@ -35,6 +43,11 @@ class MainWindow(QWidget):
 
     def __init__(self):
         super().__init__()
+
+        initialize_database()
+
+        self.active_session_id = None
+        self.active_device_serial = None
 
         self.setWindowTitle("Android Forensics Tool")
         self.resize(800, 650)
@@ -77,6 +90,13 @@ class MainWindow(QWidget):
         self.screenshot_button = QPushButton("Capture Screenshot")
         self.logs_button = QPushButton("Export Logs")
         self.report_button = QPushButton("Generate Report")
+
+        self.start_session_button = QPushButton("Start Session")
+        self.end_session_button = QPushButton("End Session")
+
+        self.end_session_button.setEnabled(False)
+
+        self.session_status = QLabel("No active session")
 
         # Application category selector
         self.apps_category_combo = QComboBox()
@@ -159,6 +179,14 @@ class MainWindow(QWidget):
             self.report_button, 2, 1
         )
 
+        button_layout.addWidget(
+            self.start_session_button, 3, 0
+        )
+
+        button_layout.addWidget(
+            self.end_session_button, 3, 1
+        )
+
         # Installed applications layout
         apps_layout = QGridLayout()
 
@@ -202,6 +230,9 @@ class MainWindow(QWidget):
         main_layout.addLayout(apps_layout)
         main_layout.addSpacing(15)
 
+        main_layout.addWidget(QLabel("Forensic Session"))
+        main_layout.addWidget(self.session_status)
+
         main_layout.addWidget(QLabel("Output"))
         main_layout.addWidget(self.output)
 
@@ -234,6 +265,14 @@ class MainWindow(QWidget):
 
         self.logs_button.clicked.connect(
             self.export_device_logs
+        )
+
+        self.start_session_button.clicked.connect(
+            self.start_forensic_session
+        )
+
+        self.end_session_button.clicked.connect(
+            self.end_forensic_session
         )
 
     def clear_device_info(self):
@@ -411,9 +450,34 @@ class MainWindow(QWidget):
         ]
 
         try:
+            self.validate_active_session()
+        except ADBError as error:
+            self.show_error(error)
+            return
+        
+        try:
             Path(file_path).write_text(
                 "\n".join(content),
                 encoding="utf-8"
+            )
+
+            sha256 = hashlib.sha256()
+
+            with open(file_path, "rb") as file:
+                for chunk in iter(
+                    lambda: file.read(1024 * 1024),
+                    b""
+                ):
+                    sha256.update(chunk)
+
+            hash_value = sha256.hexdigest()
+
+            save_artifact(
+                self.active_session_id,
+                "installed_apps",
+                file_path,
+                hash_value,
+                collection_time.isoformat()
             )
 
         except OSError as error:
@@ -494,6 +558,7 @@ class MainWindow(QWidget):
 
     def take_screenshot(self):
         try:
+            self.validate_active_session()
             serial, screenshot_data = capture_screenshot()
 
             evidence_path, hash_path, hash_value, timestamp = (
@@ -504,6 +569,14 @@ class MainWindow(QWidget):
                     serial
                 )
             )
+
+            save_artifact(
+                self.active_session_id,
+                "screenshot",
+                evidence_path,
+                hash_value,
+                timestamp.isoformat()
+            )        
 
             self.output.append(
                 "\n[OK] Screenshot captured successfully."
@@ -527,6 +600,7 @@ class MainWindow(QWidget):
 
     def export_device_logs(self):
         try:
+            self.validate_active_session()
             serial, log_data = export_logs()
 
             evidence_path, hash_path, hash_value, timestamp = (
@@ -536,6 +610,14 @@ class MainWindow(QWidget):
                     log_data,
                     serial
                 )
+            )
+            
+            save_artifact(
+                self.active_session_id,
+                "logcat",
+                evidence_path,
+                hash_value,
+                timestamp.isoformat()
             )
 
             self.output.append(
@@ -557,3 +639,84 @@ class MainWindow(QWidget):
 
         except (ADBError, OSError) as error:
             self.show_error(error)
+
+    def start_forensic_session(self):
+        if self.active_session_id is not None:
+            self.show_error("A session is already active.")
+            return
+
+        try:
+            serial = get_selected_device()
+
+            manufacturer = get_manufacturer()
+            brand = get_brand()
+            model = get_model()
+            version = get_android_version()
+
+            device_id = save_device(
+                serial,
+                manufacturer,
+                brand,
+                model,
+                version
+            )
+
+            session_id = start_session(device_id)
+
+            self.active_session_id = session_id
+            self.active_device_serial = serial
+
+            self.session_status.setText(
+                f"Active Session: {session_id}"
+            )
+
+            self.start_session_button.setEnabled(False)
+            self.end_session_button.setEnabled(True)
+
+            self.output.append(
+                f"\n[OK] Forensic session started."
+                f"\nSession ID: {session_id}"
+                f"\nDevice: {serial}"
+            )
+
+        except (ADBError, OSError) as error:
+            self.show_error(error)
+
+    def end_forensic_session(self):
+        if self.active_session_id is None:
+            self.show_error("No active session.")
+            return
+
+        try:
+            end_session(self.active_session_id)
+
+            self.output.append(
+                f"\n[OK] Session {self.active_session_id} completed."
+            )
+
+            self.active_session_id = None
+            self.active_device_serial = None
+
+            self.session_status.setText("No active session")
+
+            self.start_session_button.setEnabled(True)
+            self.end_session_button.setEnabled(False)
+
+        except OSError as error:
+            self.show_error(error)
+
+    def validate_active_session(self):
+        if self.active_session_id is None:
+            raise ADBError(
+                "Start a forensic session first."
+            )
+
+        serial = get_selected_device()
+
+        if serial != self.active_device_serial:
+            raise ADBError(
+                "Connected device does not match "
+                "the active forensic session."
+            )
+
+        return serial
