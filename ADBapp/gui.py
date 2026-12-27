@@ -14,7 +14,8 @@ from PyQt6.QtWidgets import (
     QGridLayout,
     QComboBox,
     QFileDialog,
-    QMessageBox
+    QMessageBox,
+    QInputDialog
 )
 
 from adb_manager import (
@@ -28,7 +29,8 @@ from adb_manager import (
     get_android_version,
     get_installed_apps,
     capture_screenshot,
-    export_logs
+    export_logs,
+    extract_file
 )
 
 from database import (
@@ -91,9 +93,10 @@ class MainWindow(QWidget):
         self.screenshot_button = QPushButton("Capture Screenshot")
         self.logs_button = QPushButton("Export Logs")
         self.report_button = QPushButton("Generate Report")
-
         self.start_session_button = QPushButton("Start Session")
         self.end_session_button = QPushButton("End Session")
+        
+        self.extract_button = QPushButton("Extract Files")
 
         self.end_session_button.setEnabled(False)
 
@@ -145,7 +148,7 @@ class MainWindow(QWidget):
         button_layout.addWidget(self.report_button, 2, 1)
         button_layout.addWidget(self.start_session_button, 3, 0)
         button_layout.addWidget(self.end_session_button, 3, 1)
-
+        button_layout.addWidget(self.extract_button, 4, 0, 1, 2)
         # Applications layout
         apps_layout = QGridLayout()
 
@@ -215,6 +218,10 @@ class MainWindow(QWidget):
 
         self.report_button.clicked.connect(
             self.generate_forensic_report
+        )
+
+        self.extract_button.clicked.connect(
+            self.extract_device_file
         )
 
     def clear_device_info(self):
@@ -502,6 +509,142 @@ class MainWindow(QWidget):
             )
 
         except (ADBError, OSError, sqlite3.Error, ValueError) as error:
+            self.show_error(error)
+
+    def extract_device_file(self):
+        try:
+            # Check active forensic session
+            serial = self.validate_active_session()
+
+            # Ask user for Android file path
+            remote_path, accepted = QInputDialog.getText(
+                self,
+                "Extract File",
+                "Enter Android file path:"
+            )
+
+            if not accepted:
+                return
+
+            remote_path = remote_path.strip()
+
+            if not remote_path:
+                self.show_error(
+                    "File path cannot be empty."
+                )
+                return
+
+            if not remote_path.startswith("/"):
+                self.show_error(
+                    "Enter an absolute Android path."
+                )
+                return
+
+            # Create evidence directory
+            self.evidence_dir.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            # Generate timestamp
+            timestamp = datetime.now().astimezone()
+
+            filename_timestamp = timestamp.strftime(
+                "%Y%m%d_%H%M%S_%f"
+            )
+
+            # Extract original filename
+            original_name = remote_path.rsplit("/", 1)[-1]
+
+            if original_name in ("", ".", ".."):
+                raise ValueError(
+                    "Invalid file name."
+                )
+
+            # Sanitize filename
+            import re
+
+            safe_name = re.sub(
+                r"[^a-zA-Z0-9._-]",
+                "_",
+                original_name
+            )
+
+            # Destination path
+            evidence_path = (
+                self.evidence_dir
+                / f"extracted_{filename_timestamp}_{safe_name}"
+            )
+
+            # Download file
+            extracted_serial = extract_file(
+                remote_path,
+                evidence_path
+            )
+
+            if extracted_serial != serial:
+                raise ADBError(
+                    "Device changed during extraction."
+                )
+
+            # Calculate SHA-256
+            hash_value = self.calculate_file_hash(
+                evidence_path
+            )
+
+            # Save hash metadata
+            hash_path = Path(
+                str(evidence_path) + ".sha256"
+            )
+
+            hash_content = (
+                f"SHA-256: {hash_value}\n"
+                f"File: {evidence_path.name}\n"
+                f"Original Path: {remote_path}\n"
+                f"Device Serial: {serial}\n"
+                f"Collection Time: {timestamp.isoformat()}\n"
+            )
+
+            with open(
+                hash_path,
+                "x",
+                encoding="utf-8"
+            ) as file:
+                file.write(hash_content)
+
+            # Save artifact in SQLite
+            save_artifact(
+                self.active_session_id,
+                "extracted_file",
+                evidence_path,
+                hash_value,
+                timestamp.isoformat()
+            )
+
+            # Display result
+            self.output.append(
+                "\n[OK] File extracted successfully."
+                f"\nDevice: {serial}"
+                f"\nOriginal path: {remote_path}"
+                f"\nSaved file: {evidence_path}"
+                f"\nSHA-256: {hash_value}"
+                f"\nHash file: {hash_path}"
+            )
+
+            QMessageBox.information(
+                self,
+                "File Extracted",
+                "File extracted successfully.\n\n"
+                f"Location:\n{evidence_path}\n\n"
+                f"SHA-256:\n{hash_value}"
+            )
+
+        except (
+            ADBError,
+            OSError,
+            sqlite3.Error,
+            ValueError
+        ) as error:
             self.show_error(error)
 
     def export_device_logs(self):

@@ -247,3 +247,73 @@ def export_logs():
         )
 
     return serial, log_data
+
+def extract_file(remote_path, local_path):
+    """
+    Downloads a file from an Android device using ADB.
+
+    Args:
+        remote_path: Path on the Android device.
+        local_path: Destination path on the computer.
+
+    Returns:
+        Device serial number.
+    """
+
+    from pathlib import Path
+
+    serial = get_selected_device()
+
+    if not remote_path or not remote_path.startswith("/"):
+        raise ADBError(
+            "Enter a valid absolute Android file path."
+        )
+
+    destination = Path(local_path)
+
+    if destination.exists():
+        raise ADBError(
+            "Destination file already exists."
+        )
+
+    command = [
+        "adb",
+        "-s",
+        serial,
+        "pull",
+        remote_path,
+        str(destination)
+    ]
+
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=180
+        )
+
+    except FileNotFoundError:
+        raise ADBError("ADB was not found.")
+
+    except subprocess.TimeoutExpired:
+        raise ADBError("File extraction timed out.")
+
+    except OSError as error:
+        raise ADBError(str(error))
+
+    if result.returncode != 0:
+        raise ADBError(
+            result.stderr.strip()
+            or result.stdout.strip()
+            or "File extraction failed."
+        )
+
+    if not destination.is_file():
+        raise ADBError(
+            "ADB did not create the expected file."
+        )
+
+    return serial
