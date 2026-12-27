@@ -99,10 +99,7 @@ def start_session(device_id):
                 status
             )
             VALUES (?, ?, 'active')
-        """, (
-            device_id,
-            timestamp
-        ))
+        """, (device_id, timestamp))
 
         return cursor.lastrowid
 
@@ -117,10 +114,7 @@ def end_session(session_id):
                 status = 'completed'
             WHERE id = ?
               AND status = 'active'
-        """, (
-            timestamp,
-            session_id
-        ))
+        """, (timestamp, session_id))
 
 
 def save_artifact(
@@ -131,7 +125,7 @@ def save_artifact(
     collection_time
 ):
     with get_connection() as connection:
-        connection.execute("""
+        cursor = connection.execute("""
             INSERT INTO artifacts (
                 session_id,
                 artifact_type,
@@ -154,3 +148,70 @@ def save_artifact(
             collection_time,
             session_id
         ))
+
+        if cursor.rowcount != 1:
+            raise ValueError(
+                "Artifact was not recorded: session is not active."
+            )
+
+
+def get_session_details(session_id):
+    with get_connection() as connection:
+        connection.row_factory = sqlite3.Row
+
+        cursor = connection.execute("""
+            SELECT
+                sessions.id AS session_id,
+                sessions.start_time,
+                sessions.end_time,
+                sessions.status,
+                devices.serial_number,
+                devices.manufacturer,
+                devices.brand,
+                devices.model,
+                devices.android_version
+            FROM sessions
+            JOIN devices
+                ON sessions.device_id = devices.id
+            WHERE sessions.id = ?
+        """, (session_id,))
+
+        result = cursor.fetchone()
+
+        return dict(result) if result else None
+
+
+def get_session_artifacts(session_id):
+    with get_connection() as connection:
+        connection.row_factory = sqlite3.Row
+
+        cursor = connection.execute("""
+            SELECT
+                id,
+                artifact_type,
+                file_path,
+                sha256,
+                collection_time
+            FROM artifacts
+            WHERE session_id = ?
+            ORDER BY collection_time, id
+        """, (session_id,))
+
+        return [
+            dict(row)
+            for row in cursor.fetchall()
+        ]
+
+def get_latest_completed_session():
+    with get_connection() as connection:
+        cursor = connection.execute("""
+            SELECT id
+            FROM sessions
+            WHERE status = 'completed'
+            ORDER BY id DESC
+            LIMIT 1
+        """)
+
+        result = cursor.fetchone()
+
+        return result[0] if result else None
