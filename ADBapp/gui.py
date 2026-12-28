@@ -1,9 +1,11 @@
 import hashlib
 import sqlite3
+import re
 
 from datetime import datetime
 from pathlib import Path
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
     QWidget,
     QPushButton,
@@ -11,11 +13,16 @@ from PyQt6.QtWidgets import (
     QLabel,
     QLineEdit,
     QVBoxLayout,
+    QHBoxLayout,
     QGridLayout,
     QComboBox,
     QFileDialog,
     QMessageBox,
-    QInputDialog
+    QDialog,
+    QDialogButtonBox,
+    QSplitter,
+    QScrollArea,
+    QGroupBox
 )
 
 from adb_manager import (
@@ -45,6 +52,70 @@ from database import (
 from report_generator import generate_report
 
 
+# ============================================================
+# EXTRACT FILE DIALOG
+# ============================================================
+
+class ExtractFileDialog(QDialog):
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+
+        self.setWindowTitle("Extract File")
+        self.resize(650, 180)
+        self.setMinimumWidth(550)
+
+        layout = QVBoxLayout(self)
+
+        title = QLabel("Enter Android file path:")
+        layout.addWidget(title)
+
+        self.path_input = QLineEdit()
+
+        self.path_input.setPlaceholderText(
+            "/sdcard/Download/source.txt"
+        )
+
+        self.path_input.setMinimumHeight(35)
+
+        layout.addWidget(self.path_input)
+
+        example_label = QLabel(
+            "Example: /sdcard/Download/source.txt"
+        )
+
+        example_label.setStyleSheet(
+            "color: gray;"
+        )
+
+        layout.addWidget(example_label)
+
+        layout.addSpacing(15)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+
+        buttons.button(
+            QDialogButtonBox.StandardButton.Ok
+        ).setText("Extract")
+
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout.addWidget(buttons)
+
+        self.path_input.setFocus()
+
+    def get_path(self):
+        return self.path_input.text().strip()
+
+
+# ============================================================
+# MAIN WINDOW
+# ============================================================
+
 class MainWindow(QWidget):
 
     def __init__(self):
@@ -56,7 +127,9 @@ class MainWindow(QWidget):
         self.active_device_serial = None
 
         self.setWindowTitle("Android Forensics Tool")
-        self.resize(800, 700)
+
+        self.resize(1100, 700)
+        self.setMinimumSize(850, 550)
 
         self.evidence_dir = (
             Path(__file__).resolve().parent / "evidence"
@@ -66,8 +139,24 @@ class MainWindow(QWidget):
         self.apps_category = None
         self.apps_device_serial = None
 
+        self.setup_ui()
+        self.connect_signals()
+
+    # ========================================================
+    # USER INTERFACE
+    # ========================================================
+
+    def setup_ui(self):
+
+        # ----------------------------------------------------
+        # CONNECTION STATUS
+        # ----------------------------------------------------
+
         self.connection_status = QLabel("Disconnected")
-        self.session_status = QLabel("No active session")
+
+        # ----------------------------------------------------
+        # DEVICE INFORMATION
+        # ----------------------------------------------------
 
         self.manufacturer = QLineEdit()
         self.brand = QLineEdit()
@@ -86,28 +175,49 @@ class MainWindow(QWidget):
         for field in self.device_fields:
             field.setReadOnly(True)
 
-        # Buttons
+        # ----------------------------------------------------
+        # BUTTONS
+        # ----------------------------------------------------
+
         self.detect_button = QPushButton("Detect Device")
         self.info_button = QPushButton("Get Device Info")
+
         self.apps_button = QPushButton("Installed Apps")
-        self.screenshot_button = QPushButton("Capture Screenshot")
+
+        self.screenshot_button = QPushButton(
+            "Capture Screenshot"
+        )
+
         self.logs_button = QPushButton("Export Logs")
-        self.report_button = QPushButton("Generate Report")
-        self.start_session_button = QPushButton("Start Session")
-        self.end_session_button = QPushButton("End Session")
-        
+
         self.extract_button = QPushButton("Extract Files")
 
+        self.report_button = QPushButton("Generate Report")
+
+        self.start_session_button = QPushButton(
+            "Start Session"
+        )
+
+        self.end_session_button = QPushButton(
+            "End Session"
+        )
+
         self.end_session_button.setEnabled(False)
+
+        # ----------------------------------------------------
+        # APPLICATION CATEGORY
+        # ----------------------------------------------------
 
         self.apps_category_combo = QComboBox()
 
         self.apps_category_combo.addItem(
             "All Applications", "all"
         )
+
         self.apps_category_combo.addItem(
             "User Applications", "user"
         )
+
         self.apps_category_combo.addItem(
             "System Applications", "system"
         )
@@ -115,13 +225,69 @@ class MainWindow(QWidget):
         self.export_apps_button = QPushButton(
             "Export Apps to TXT"
         )
+
         self.export_apps_button.setEnabled(False)
+
+        # ----------------------------------------------------
+        # SESSION STATUS
+        # ----------------------------------------------------
+
+        self.session_status = QLabel(
+            "No active session"
+        )
+
+        # ----------------------------------------------------
+        # OUTPUT LOG
+        # ----------------------------------------------------
 
         self.output = QTextEdit()
         self.output.setReadOnly(True)
 
-        # Device information layout
-        info_layout = QGridLayout()
+        self.output.setLineWrapMode(
+            QTextEdit.LineWrapMode.WidgetWidth
+        )
+
+        self.clear_log_button = QPushButton(
+            "Clear Log"
+        )
+
+        # ====================================================
+        # LEFT PANEL
+        # ====================================================
+
+        left_panel = QWidget()
+
+        left_layout = QVBoxLayout(left_panel)
+
+        # ----------------------------------------------------
+        # CONNECTION GROUP
+        # ----------------------------------------------------
+
+        connection_group = QGroupBox(
+            "Connection Status"
+        )
+
+        connection_layout = QVBoxLayout()
+
+        connection_layout.addWidget(
+            self.connection_status
+        )
+
+        connection_group.setLayout(
+            connection_layout
+        )
+
+        left_layout.addWidget(connection_group)
+
+        # ----------------------------------------------------
+        # DEVICE INFORMATION GROUP
+        # ----------------------------------------------------
+
+        device_group = QGroupBox(
+            "Device Information"
+        )
+
+        device_layout = QGridLayout()
 
         labels = [
             "Manufacturer:",
@@ -134,63 +300,214 @@ class MainWindow(QWidget):
         for row, (label, field) in enumerate(
             zip(labels, self.device_fields)
         ):
-            info_layout.addWidget(QLabel(label), row, 0)
-            info_layout.addWidget(field, row, 1)
+            device_layout.addWidget(
+                QLabel(label), row, 0
+            )
 
-        # Buttons layout
-        button_layout = QGridLayout()
+            device_layout.addWidget(
+                field, row, 1
+            )
 
-        button_layout.addWidget(self.detect_button, 0, 0)
-        button_layout.addWidget(self.info_button, 0, 1)
-        button_layout.addWidget(self.apps_button, 1, 0)
-        button_layout.addWidget(self.screenshot_button, 1, 1)
-        button_layout.addWidget(self.logs_button, 2, 0)
-        button_layout.addWidget(self.report_button, 2, 1)
-        button_layout.addWidget(self.start_session_button, 3, 0)
-        button_layout.addWidget(self.end_session_button, 3, 1)
-        button_layout.addWidget(self.extract_button, 4, 0, 1, 2)
-        # Applications layout
-        apps_layout = QGridLayout()
+        device_group.setLayout(device_layout)
 
-        apps_layout.addWidget(
-            QLabel("Application Category:"), 0, 0
-        )
-        apps_layout.addWidget(
-            self.apps_category_combo, 0, 1
-        )
-        apps_layout.addWidget(
-            self.export_apps_button, 1, 0, 1, 2
+        left_layout.addWidget(device_group)
+
+        # ----------------------------------------------------
+        # DEVICE ACTIONS GROUP
+        # ----------------------------------------------------
+
+        actions_group = QGroupBox(
+            "Device Actions"
         )
 
-        # Main layout
-        main_layout = QVBoxLayout()
+        actions_layout = QGridLayout()
 
-        main_layout.addWidget(QLabel("Connection Status"))
-        main_layout.addWidget(self.connection_status)
+        actions_layout.addWidget(
+            self.detect_button, 0, 0
+        )
 
-        main_layout.addWidget(QLabel("Device Information"))
-        main_layout.addLayout(info_layout)
+        actions_layout.addWidget(
+            self.info_button, 0, 1
+        )
 
-        main_layout.addSpacing(15)
-        main_layout.addLayout(button_layout)
+        actions_layout.addWidget(
+            self.apps_button, 1, 0
+        )
 
-        main_layout.addSpacing(15)
-        main_layout.addWidget(QLabel("Installed Applications"))
-        main_layout.addLayout(apps_layout)
+        actions_layout.addWidget(
+            self.screenshot_button, 1, 1
+        )
 
-        main_layout.addSpacing(15)
-        main_layout.addWidget(QLabel("Forensic Session"))
-        main_layout.addWidget(self.session_status)
+        actions_layout.addWidget(
+            self.logs_button, 2, 0
+        )
 
-        main_layout.addWidget(QLabel("Output"))
-        main_layout.addWidget(self.output)
+        actions_layout.addWidget(
+            self.extract_button, 2, 1
+        )
 
-        self.setLayout(main_layout)
+        actions_layout.addWidget(
+            self.report_button, 3, 0, 1, 2
+        )
 
-        # Signals
-        self.detect_button.clicked.connect(self.detect_device)
-        self.info_button.clicked.connect(self.get_device_info)
-        self.apps_button.clicked.connect(self.show_installed_apps)
+        actions_group.setLayout(
+            actions_layout
+        )
+
+        left_layout.addWidget(actions_group)
+
+        # ----------------------------------------------------
+        # INSTALLED APPLICATIONS GROUP
+        # ----------------------------------------------------
+
+        apps_group = QGroupBox(
+            "Installed Applications"
+        )
+
+        apps_layout = QVBoxLayout()
+
+        apps_layout.addWidget(
+            QLabel("Application Category:")
+        )
+
+        apps_layout.addWidget(
+            self.apps_category_combo
+        )
+
+        apps_layout.addWidget(
+            self.export_apps_button
+        )
+
+        apps_group.setLayout(apps_layout)
+
+        left_layout.addWidget(apps_group)
+
+        # ----------------------------------------------------
+        # FORENSIC SESSION GROUP
+        # ----------------------------------------------------
+
+        session_group = QGroupBox(
+            "Forensic Session"
+        )
+
+        session_layout = QVBoxLayout()
+
+        session_layout.addWidget(
+            self.session_status
+        )
+
+        session_buttons = QHBoxLayout()
+
+        session_buttons.addWidget(
+            self.start_session_button
+        )
+
+        session_buttons.addWidget(
+            self.end_session_button
+        )
+
+        session_layout.addLayout(
+            session_buttons
+        )
+
+        session_group.setLayout(
+            session_layout
+        )
+
+        left_layout.addWidget(session_group)
+
+        left_layout.addStretch()
+
+        # ----------------------------------------------------
+        # SCROLLABLE LEFT PANEL
+        # ----------------------------------------------------
+
+        left_scroll = QScrollArea()
+
+        left_scroll.setWidgetResizable(True)
+
+        left_scroll.setWidget(left_panel)
+
+        left_scroll.setMinimumWidth(350)
+
+        # ====================================================
+        # RIGHT PANEL
+        # ====================================================
+
+        right_panel = QWidget()
+
+        right_layout = QVBoxLayout(right_panel)
+
+        log_header = QHBoxLayout()
+
+        log_title = QLabel(
+            "Output / Activity Log"
+        )
+
+        log_title.setStyleSheet(
+            "font-weight: bold;"
+            "font-size: 14px;"
+        )
+
+        log_header.addWidget(log_title)
+
+        log_header.addStretch()
+
+        log_header.addWidget(
+            self.clear_log_button
+        )
+
+        right_layout.addLayout(log_header)
+
+        right_layout.addWidget(
+            self.output
+        )
+
+        # ====================================================
+        # SPLITTER
+        # ====================================================
+
+        self.splitter = QSplitter(
+            Qt.Orientation.Horizontal
+        )
+
+        self.splitter.addWidget(left_scroll)
+        self.splitter.addWidget(right_panel)
+
+        self.splitter.setChildrenCollapsible(False)
+
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 2)
+
+        self.splitter.setSizes([450, 650])
+
+        # ====================================================
+        # MAIN LAYOUT
+        # ====================================================
+
+        main_layout = QVBoxLayout(self)
+
+        main_layout.addWidget(
+            self.splitter
+        )
+
+    # ========================================================
+    # SIGNAL CONNECTIONS
+    # ========================================================
+
+    def connect_signals(self):
+
+        self.detect_button.clicked.connect(
+            self.detect_device
+        )
+
+        self.info_button.clicked.connect(
+            self.get_device_info
+        )
+
+        self.apps_button.clicked.connect(
+            self.show_installed_apps
+        )
 
         self.export_apps_button.clicked.connect(
             self.export_installed_apps
@@ -208,6 +525,10 @@ class MainWindow(QWidget):
             self.export_device_logs
         )
 
+        self.extract_button.clicked.connect(
+            self.extract_device_file
+        )
+
         self.start_session_button.clicked.connect(
             self.start_forensic_session
         )
@@ -220,22 +541,37 @@ class MainWindow(QWidget):
             self.generate_forensic_report
         )
 
-        self.extract_button.clicked.connect(
-            self.extract_device_file
+        self.clear_log_button.clicked.connect(
+            self.clear_log
         )
 
-    def clear_device_info(self):
-        for field in self.device_fields:
-            field.clear()
+    # ========================================================
+    # LOG FUNCTIONS
+    # ========================================================
 
-    def clear_apps_cache(self):
-        self.installed_apps = []
-        self.apps_category = None
-        self.apps_device_serial = None
-        self.export_apps_button.setEnabled(False)
+    def log_message(self, message):
+
+        self.output.append(
+            str(message)
+        )
+
+        scrollbar = (
+            self.output.verticalScrollBar()
+        )
+
+        scrollbar.setValue(
+            scrollbar.maximum()
+        )
+
+    def clear_log(self):
+
+        self.output.clear()
 
     def show_error(self, message):
-        self.output.append(f"\n[ERROR] {message}")
+
+        self.log_message(
+            f"\n[ERROR] {message}"
+        )
 
         QMessageBox.warning(
             self,
@@ -243,12 +579,31 @@ class MainWindow(QWidget):
             str(message)
         )
 
+    # ========================================================
+    # DEVICE FUNCTIONS
+    # ========================================================
+
+    def clear_device_info(self):
+
+        for field in self.device_fields:
+            field.clear()
+
+    def clear_apps_cache(self):
+
+        self.installed_apps = []
+        self.apps_category = None
+        self.apps_device_serial = None
+
+        self.export_apps_button.setEnabled(False)
+
     def detect_device(self):
+
         self.clear_apps_cache()
         self.clear_device_info()
 
         try:
             devices = get_devices()
+
             self.output.setPlainText(devices)
 
             serial = get_selected_device()
@@ -258,37 +613,62 @@ class MainWindow(QWidget):
             )
 
         except ADBError as error:
+
             self.connection_status.setText(
                 "Disconnected / Unavailable"
             )
+
             self.show_error(error)
 
     def get_device_info(self):
+
         try:
             serial = get_selected_device()
 
-            self.manufacturer.setText(get_manufacturer())
-            self.brand.setText(get_brand())
-            self.model.setText(get_model())
-            self.serial_number.setText(get_serial_number())
-            self.android_version.setText(get_android_version())
+            self.manufacturer.setText(
+                get_manufacturer()
+            )
+
+            self.brand.setText(
+                get_brand()
+            )
+
+            self.model.setText(
+                get_model()
+            )
+
+            self.serial_number.setText(
+                get_serial_number()
+            )
+
+            self.android_version.setText(
+                get_android_version()
+            )
 
             self.connection_status.setText(
                 f"Connected: {serial}"
             )
 
-            self.output.append(
+            self.log_message(
                 "\n[OK] Device information collected."
             )
 
         except ADBError as error:
+
             self.clear_device_info()
             self.show_error(error)
 
+    # ========================================================
+    # INSTALLED APPLICATIONS
+    # ========================================================
+
     def show_installed_apps(self):
+
         self.clear_apps_cache()
 
-        category = self.apps_category_combo.currentData()
+        category = (
+            self.apps_category_combo.currentData()
+        )
 
         try:
             serial = get_selected_device()
@@ -331,6 +711,7 @@ class MainWindow(QWidget):
             self.show_error(error)
 
     def export_installed_apps(self):
+
         if self.apps_category is None:
             self.show_error(
                 "Collect installed applications first."
@@ -373,7 +754,9 @@ class MainWindow(QWidget):
             "system": "System Applications"
         }
 
-        collection_time = datetime.now().astimezone()
+        collection_time = (
+            datetime.now().astimezone()
+        )
 
         content = [
             "ANDROID FORENSICS TOOL",
@@ -396,7 +779,9 @@ class MainWindow(QWidget):
                 encoding="utf-8"
             )
 
-            hash_value = self.calculate_file_hash(file_path)
+            hash_value = self.calculate_file_hash(
+                file_path
+            )
 
             save_artifact(
                 self.active_session_id,
@@ -406,7 +791,7 @@ class MainWindow(QWidget):
                 collection_time.isoformat()
             )
 
-            self.output.append(
+            self.log_message(
                 f"\n[OK] Applications exported: {file_path}"
                 f"\nSHA-256: {hash_value}"
             )
@@ -417,13 +802,23 @@ class MainWindow(QWidget):
                 f"Application list saved to:\n{file_path}"
             )
 
-        except (OSError, sqlite3.Error, ValueError) as error:
+        except (
+            OSError,
+            sqlite3.Error,
+            ValueError
+        ) as error:
             self.show_error(error)
 
+    # ========================================================
+    # HASH FUNCTIONS
+    # ========================================================
+
     def calculate_file_hash(self, file_path):
+
         sha256 = hashlib.sha256()
 
         with open(file_path, "rb") as file:
+
             for chunk in iter(
                 lambda: file.read(1024 * 1024),
                 b""
@@ -432,13 +827,22 @@ class MainWindow(QWidget):
 
         return sha256.hexdigest()
 
-    def save_evidence(self, prefix, extension, data, serial):
+    def save_evidence(
+        self,
+        prefix,
+        extension,
+        data,
+        serial
+    ):
+
         self.evidence_dir.mkdir(
             parents=True,
             exist_ok=True
         )
 
-        timestamp = datetime.now().astimezone()
+        timestamp = (
+            datetime.now().astimezone()
+        )
 
         filename_timestamp = timestamp.strftime(
             "%Y%m%d_%H%M%S_%f"
@@ -449,12 +853,16 @@ class MainWindow(QWidget):
             / f"{prefix}_{filename_timestamp}.{extension}"
         )
 
-        hash_path = evidence_path.with_suffix(".sha256")
+        hash_path = evidence_path.with_suffix(
+            ".sha256"
+        )
 
         with open(evidence_path, "xb") as file:
             file.write(data)
 
-        hash_value = self.calculate_file_hash(evidence_path)
+        hash_value = self.calculate_file_hash(
+            evidence_path
+        )
 
         hash_content = (
             f"SHA-256: {hash_value}\n"
@@ -463,16 +871,32 @@ class MainWindow(QWidget):
             f"Collection Time: {timestamp.isoformat()}\n"
         )
 
-        with open(hash_path, "x", encoding="utf-8") as file:
+        with open(
+            hash_path,
+            "x",
+            encoding="utf-8"
+        ) as file:
             file.write(hash_content)
 
-        return evidence_path, hash_path, hash_value, timestamp
+        return (
+            evidence_path,
+            hash_path,
+            hash_value,
+            timestamp
+        )
+
+    # ========================================================
+    # SCREENSHOT
+    # ========================================================
 
     def take_screenshot(self):
+
         try:
             serial = self.validate_active_session()
 
-            captured_serial, screenshot_data = capture_screenshot()
+            captured_serial, screenshot_data = (
+                capture_screenshot()
+            )
 
             if captured_serial != serial:
                 raise ADBError(
@@ -496,7 +920,7 @@ class MainWindow(QWidget):
                 timestamp.isoformat()
             )
 
-            self.output.append(
+            self.log_message(
                 "\n[OK] Screenshot captured."
                 f"\nFile: {evidence_path}"
                 f"\nSHA-256: {hash_value}"
@@ -508,137 +932,6 @@ class MainWindow(QWidget):
                 f"Screenshot saved:\n{evidence_path}"
             )
 
-        except (ADBError, OSError, sqlite3.Error, ValueError) as error:
-            self.show_error(error)
-
-    def extract_device_file(self):
-        try:
-            # Check active forensic session
-            serial = self.validate_active_session()
-
-            # Ask user for Android file path
-            remote_path, accepted = QInputDialog.getText(
-                self,
-                "Extract File",
-                "Enter Android file path:"
-            )
-
-            if not accepted:
-                return
-
-            remote_path = remote_path.strip()
-
-            if not remote_path:
-                self.show_error(
-                    "File path cannot be empty."
-                )
-                return
-
-            if not remote_path.startswith("/"):
-                self.show_error(
-                    "Enter an absolute Android path."
-                )
-                return
-
-            # Create evidence directory
-            self.evidence_dir.mkdir(
-                parents=True,
-                exist_ok=True
-            )
-
-            # Generate timestamp
-            timestamp = datetime.now().astimezone()
-
-            filename_timestamp = timestamp.strftime(
-                "%Y%m%d_%H%M%S_%f"
-            )
-
-            # Extract original filename
-            original_name = remote_path.rsplit("/", 1)[-1]
-
-            if original_name in ("", ".", ".."):
-                raise ValueError(
-                    "Invalid file name."
-                )
-
-            # Sanitize filename
-            import re
-
-            safe_name = re.sub(
-                r"[^a-zA-Z0-9._-]",
-                "_",
-                original_name
-            )
-
-            # Destination path
-            evidence_path = (
-                self.evidence_dir
-                / f"extracted_{filename_timestamp}_{safe_name}"
-            )
-
-            # Download file
-            extracted_serial = extract_file(
-                remote_path,
-                evidence_path
-            )
-
-            if extracted_serial != serial:
-                raise ADBError(
-                    "Device changed during extraction."
-                )
-
-            # Calculate SHA-256
-            hash_value = self.calculate_file_hash(
-                evidence_path
-            )
-
-            # Save hash metadata
-            hash_path = Path(
-                str(evidence_path) + ".sha256"
-            )
-
-            hash_content = (
-                f"SHA-256: {hash_value}\n"
-                f"File: {evidence_path.name}\n"
-                f"Original Path: {remote_path}\n"
-                f"Device Serial: {serial}\n"
-                f"Collection Time: {timestamp.isoformat()}\n"
-            )
-
-            with open(
-                hash_path,
-                "x",
-                encoding="utf-8"
-            ) as file:
-                file.write(hash_content)
-
-            # Save artifact in SQLite
-            save_artifact(
-                self.active_session_id,
-                "extracted_file",
-                evidence_path,
-                hash_value,
-                timestamp.isoformat()
-            )
-
-            # Display result
-            self.output.append(
-                "\n[OK] File extracted successfully."
-                f"\nDevice: {serial}"
-                f"\nOriginal path: {remote_path}"
-                f"\nSaved file: {evidence_path}"
-                f"\nSHA-256: {hash_value}"
-                f"\nHash file: {hash_path}"
-            )
-
-            QMessageBox.information(
-                self,
-                "File Extracted",
-                "File extracted successfully.\n\n"
-                f"Location:\n{evidence_path}\n\n"
-                f"SHA-256:\n{hash_value}"
-            )
-
         except (
             ADBError,
             OSError,
@@ -647,7 +940,12 @@ class MainWindow(QWidget):
         ) as error:
             self.show_error(error)
 
+    # ========================================================
+    # EXPORT LOGS
+    # ========================================================
+
     def export_device_logs(self):
+
         try:
             serial = self.validate_active_session()
 
@@ -675,7 +973,7 @@ class MainWindow(QWidget):
                 timestamp.isoformat()
             )
 
-            self.output.append(
+            self.log_message(
                 "\n[OK] Android logs exported."
                 f"\nFile: {evidence_path}"
                 f"\nSHA-256: {hash_value}"
@@ -687,12 +985,151 @@ class MainWindow(QWidget):
                 f"Logs saved:\n{evidence_path}"
             )
 
-        except (ADBError, OSError, sqlite3.Error, ValueError) as error:
+        except (
+            ADBError,
+            OSError,
+            sqlite3.Error,
+            ValueError
+        ) as error:
             self.show_error(error)
 
+    # ========================================================
+    # EXTRACT FILES
+    # ========================================================
+
+    def extract_device_file(self):
+
+        try:
+            serial = self.validate_active_session()
+
+            dialog = ExtractFileDialog(self)
+
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+
+            remote_path = dialog.get_path()
+
+            if not remote_path:
+                self.show_error(
+                    "File path cannot be empty."
+                )
+                return
+
+            if not remote_path.startswith("/"):
+                self.show_error(
+                    "Enter an absolute Android path."
+                )
+                return
+
+            self.evidence_dir.mkdir(
+                parents=True,
+                exist_ok=True
+            )
+
+            timestamp = (
+                datetime.now().astimezone()
+            )
+
+            filename_timestamp = timestamp.strftime(
+                "%Y%m%d_%H%M%S_%f"
+            )
+
+            original_name = remote_path.rsplit(
+                "/", 1
+            )[-1]
+
+            if original_name in ("", ".", ".."):
+                raise ValueError(
+                    "Invalid file name."
+                )
+
+            safe_name = re.sub(
+                r"[^a-zA-Z0-9._-]",
+                "_",
+                original_name
+            )
+
+            evidence_path = (
+                self.evidence_dir
+                / f"extracted_{filename_timestamp}_{safe_name}"
+            )
+
+            extracted_serial = extract_file(
+                remote_path,
+                evidence_path
+            )
+
+            if extracted_serial != serial:
+                raise ADBError(
+                    "Device changed during extraction."
+                )
+
+            hash_value = self.calculate_file_hash(
+                evidence_path
+            )
+
+            hash_path = Path(
+                str(evidence_path) + ".sha256"
+            )
+
+            hash_content = (
+                f"SHA-256: {hash_value}\n"
+                f"File: {evidence_path.name}\n"
+                f"Original Path: {remote_path}\n"
+                f"Device Serial: {serial}\n"
+                f"Collection Time: {timestamp.isoformat()}\n"
+            )
+
+            with open(
+                hash_path,
+                "x",
+                encoding="utf-8"
+            ) as file:
+                file.write(hash_content)
+
+            save_artifact(
+                self.active_session_id,
+                "extracted_file",
+                evidence_path,
+                hash_value,
+                timestamp.isoformat()
+            )
+
+            self.log_message(
+                "\n[OK] File extracted successfully."
+                f"\nDevice: {serial}"
+                f"\nOriginal path: {remote_path}"
+                f"\nSaved file: {evidence_path}"
+                f"\nSHA-256: {hash_value}"
+                f"\nHash file: {hash_path}"
+            )
+
+            QMessageBox.information(
+                self,
+                "File Extracted",
+                "File extracted successfully.\n\n"
+                f"Location:\n{evidence_path}\n\n"
+                f"SHA-256:\n{hash_value}"
+            )
+
+        except (
+            ADBError,
+            OSError,
+            sqlite3.Error,
+            ValueError
+        ) as error:
+            self.show_error(error)
+
+    # ========================================================
+    # FORENSIC SESSIONS
+    # ========================================================
+
     def start_forensic_session(self):
+
         if self.active_session_id is not None:
-            self.show_error("A session is already active.")
+            self.show_error(
+                "A session is already active."
+            )
             return
 
         try:
@@ -718,38 +1155,52 @@ class MainWindow(QWidget):
             self.start_session_button.setEnabled(False)
             self.end_session_button.setEnabled(True)
 
-            self.output.append(
+            self.log_message(
                 f"\n[OK] Session {session_id} started."
                 f"\nDevice: {serial}"
             )
 
-        except (ADBError, sqlite3.Error, OSError) as error:
+        except (
+            ADBError,
+            sqlite3.Error,
+            OSError
+        ) as error:
             self.show_error(error)
 
     def end_forensic_session(self):
+
         if self.active_session_id is None:
-            self.show_error("No active session.")
+            self.show_error(
+                "No active session."
+            )
             return
 
         try:
             end_session(self.active_session_id)
 
-            self.output.append(
-                f"\n[OK] Session {self.active_session_id} completed."
+            self.log_message(
+                f"\n[OK] Session "
+                f"{self.active_session_id} completed."
             )
 
             self.active_session_id = None
             self.active_device_serial = None
 
-            self.session_status.setText("No active session")
+            self.session_status.setText(
+                "No active session"
+            )
 
             self.start_session_button.setEnabled(True)
             self.end_session_button.setEnabled(False)
 
-        except (sqlite3.Error, OSError) as error:
+        except (
+            sqlite3.Error,
+            OSError
+        ) as error:
             self.show_error(error)
 
     def validate_active_session(self):
+
         if self.active_session_id is None:
             raise ADBError(
                 "Start a forensic session first."
@@ -765,9 +1216,16 @@ class MainWindow(QWidget):
 
         return serial
 
+    # ========================================================
+    # GENERATE REPORT
+    # ========================================================
+
     def generate_forensic_report(self):
+
         try:
-            session_id = get_latest_completed_session()
+            session_id = (
+                get_latest_completed_session()
+            )
 
             if session_id is None:
                 self.show_error(
@@ -775,9 +1233,11 @@ class MainWindow(QWidget):
                 )
                 return
 
-            report_path = generate_report(session_id)
+            report_path = generate_report(
+                session_id
+            )
 
-            self.output.append(
+            self.log_message(
                 "\n[OK] Forensic report generated."
                 f"\nSession ID: {session_id}"
                 f"\nReport: {report_path}"
