@@ -215,3 +215,92 @@ def get_latest_completed_session():
         result = cursor.fetchone()
 
         return result[0] if result else None
+
+def get_active_sessions():
+    """
+    Returns all sessions that are still marked as active.
+    """
+
+    with get_connection() as connection:
+        connection.row_factory = sqlite3.Row
+
+        cursor = connection.execute("""
+            SELECT
+                sessions.id,
+                sessions.start_time,
+                devices.serial_number,
+                devices.model
+            FROM sessions
+            JOIN devices
+                ON sessions.device_id = devices.id
+            WHERE sessions.status = 'active'
+            ORDER BY sessions.id
+        """)
+
+        return [
+            dict(row)
+            for row in cursor.fetchall()
+        ]
+
+
+def interrupt_session(session_id):
+    """
+    Marks an active session as interrupted.
+    """
+
+    timestamp = datetime.now().astimezone().isoformat()
+
+    with get_connection() as connection:
+        cursor = connection.execute("""
+            UPDATE sessions
+            SET
+                end_time = ?,
+                status = 'interrupted'
+            WHERE id = ?
+              AND status = 'active'
+        """, (
+            timestamp,
+            session_id
+        ))
+
+        if cursor.rowcount != 1:
+            raise ValueError(
+                "Session is not active or does not exist."
+            )
+
+
+def recover_interrupted_sessions():
+    """
+    Marks sessions left active by a previous application
+    execution as interrupted.
+
+    Returns the affected session IDs.
+    """
+
+    with get_connection() as connection:
+        cursor = connection.execute("""
+            SELECT id
+            FROM sessions
+            WHERE status = 'active'
+            ORDER BY id
+        """)
+
+        session_ids = [
+            row[0]
+            for row in cursor.fetchall()
+        ]
+
+        if not session_ids:
+            return []
+
+        timestamp = datetime.now().astimezone().isoformat()
+
+        connection.execute("""
+            UPDATE sessions
+            SET
+                end_time = ?,
+                status = 'interrupted'
+            WHERE status = 'active'
+        """, (timestamp,))
+
+        return session_ids

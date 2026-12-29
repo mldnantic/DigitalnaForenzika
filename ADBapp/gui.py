@@ -46,7 +46,10 @@ from database import (
     start_session,
     end_session,
     save_artifact,
-    get_latest_completed_session
+    get_latest_completed_session,
+    get_active_sessions,
+    interrupt_session,
+    recover_interrupted_sessions
 )
 
 from report_generator import generate_report
@@ -141,6 +144,7 @@ class MainWindow(QWidget):
 
         self.setup_ui()
         self.connect_signals()
+        self.check_interrupted_sessions()
 
     # ========================================================
     # USER INTERFACE
@@ -1216,6 +1220,42 @@ class MainWindow(QWidget):
 
         return serial
 
+    def check_interrupted_sessions(self):
+        """
+        Detects and recovers unfinished sessions from
+        previous application executions.
+        """
+
+        try:
+            active_sessions = get_active_sessions()
+
+            if not active_sessions:
+                return
+
+            session_ids = recover_interrupted_sessions()
+
+            self.log_message(
+                "\n[WARNING] Unfinished forensic sessions detected."
+            )
+
+            for session_id in session_ids:
+                self.log_message(
+                    f"Session {session_id} marked as interrupted."
+                )
+
+            QMessageBox.warning(
+                self,
+                "Interrupted Sessions Detected",
+                f"Found {len(session_ids)} unfinished session(s).\n\n"
+                "They have been marked as interrupted.\n"
+                "Previously collected evidence has been preserved."
+            )
+
+        except (sqlite3.Error, OSError, ValueError) as error:
+            self.show_error(
+                f"Session recovery failed: {error}"
+            )
+
     # ========================================================
     # GENERATE REPORT
     # ========================================================
@@ -1253,3 +1293,83 @@ class MainWindow(QWidget):
             self.show_error(
                 f"Report generation failed: {error}"
             )
+    def closeEvent(self, event):
+
+        if self.active_session_id is None:
+            event.accept()
+            return
+
+        message = QMessageBox(self)
+
+        message.setWindowTitle(
+            "Active Forensic Session"
+        )
+
+        message.setText(
+            "A forensic session is still active."
+        )
+
+        message.setInformativeText(
+            "How would you like to close the session?"
+        )
+
+        complete_button = message.addButton(
+            "Complete Session",
+            QMessageBox.ButtonRole.AcceptRole
+        )
+
+        interrupt_button = message.addButton(
+            "Mark as Interrupted",
+            QMessageBox.ButtonRole.DestructiveRole
+        )
+
+        cancel_button = message.addButton(
+            "Cancel",
+            QMessageBox.ButtonRole.RejectRole
+        )
+
+        message.setDefaultButton(cancel_button)
+
+        message.exec()
+
+        selected_button = message.clickedButton()
+
+        if selected_button == cancel_button:
+            event.ignore()
+            return
+
+        try:
+            if selected_button == complete_button:
+
+                end_session(self.active_session_id)
+
+                self.log_message(
+                    f"\n[OK] Session "
+                    f"{self.active_session_id} completed."
+                )
+
+            elif selected_button == interrupt_button:
+
+                interrupt_session(self.active_session_id)
+
+                self.log_message(
+                    f"\n[WARNING] Session "
+                    f"{self.active_session_id} interrupted."
+                )
+
+            else:
+                event.ignore()
+                return
+
+            self.active_session_id = None
+            self.active_device_serial = None
+
+            event.accept()
+
+        except (sqlite3.Error, OSError, ValueError) as error:
+
+            self.show_error(
+                f"Could not close forensic session: {error}"
+            )
+
+            event.ignore()
